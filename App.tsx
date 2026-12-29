@@ -509,9 +509,9 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   dockWrap: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 14,
+    paddingHorizontal: 14,
+    paddingTop: 6,
+    paddingBottom: 4,
   },
   dock: {
     flexDirection: 'row',

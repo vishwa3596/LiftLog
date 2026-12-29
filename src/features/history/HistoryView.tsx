@@ -265,7 +265,7 @@ export function HistoryView({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 16, paddingTop: 16, gap: 12 },
+  container: { flex: 1, paddingHorizontal: 16, paddingTop: 6, gap: 10 },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',

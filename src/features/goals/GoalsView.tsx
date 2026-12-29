@@ -338,7 +338,7 @@ export function GoalsView({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 16, paddingTop: 16, gap: 14 },
+  container: { flex: 1, paddingHorizontal: 16, paddingTop: 6, gap: 12 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   eyebrow: {
     color: colors.textMuted,

@@ -1,3 +1,5 @@
+import type { ExerciseAnimationId } from '@liftlog/exercise-animations'
+
 export type TabKey = 'workout' | 'history'
 export type MetricWindow = 'weekly' | 'monthly'
 
@@ -14,6 +16,7 @@ export type ChartSeries = {
 
 export type ExerciseLibraryItem = {
   id: string
+  animationId?: ExerciseAnimationId
   name: string
   primaryMuscle: string
   equipment: string

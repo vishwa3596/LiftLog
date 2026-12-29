@@ -103,12 +103,14 @@ export function ExerciseLibraryScreen({
           >
             {filteredExercises.map((exercise) => (
               <View key={exercise.id} style={appStyles.libraryScreenRow}>
-                <View style={appStyles.routineHeaderTextGroup}>
-                  <Pressable onPress={() => setDetailsExercise(exercise)} accessibilityRole="button">
-                    <Text style={appStyles.libraryTitle}>{exercise.name}</Text>
-                  </Pressable>
+                <Pressable
+                  onPress={() => setDetailsExercise(exercise)}
+                  style={appStyles.routineHeaderTextGroup}
+                  accessibilityRole="button"
+                >
+                  <Text style={appStyles.libraryTitle}>{exercise.name}</Text>
                   <Text style={appStyles.libraryMeta}>{exercise.primaryMuscle} · {exercise.equipment}</Text>
-                </View>
+                </Pressable>
                 <Pressable
                   onPress={() => {
                     if (!configureExercise) {
@@ -149,7 +151,7 @@ export function ExerciseLibraryScreen({
                 {hasMore ? <Pressable onPress={onLoadMore} style={appStyles.secondaryButton}><Text style={appStyles.secondaryButtonText}>Retry full library sync</Text></Pressable> : null}
               </View>
             ) : null}
-            <Text style={appStyles.exerciseDetailsAttribution}>Exercise data by Free Exercise DB</Text>
+            <Text style={appStyles.exerciseDetailsAttribution}>Animated exercises by LiftLog Animator</Text>
           </ScrollView>}
         </>
       )}

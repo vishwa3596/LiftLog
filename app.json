@@ -25,6 +25,14 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "LiftLog",
+      "shortName": "LiftLog",
+      "description": "Workout tracker for routines, sets, and training history.",
+      "display": "standalone",
+      "themeColor": "#09090B",
+      "backgroundColor": "#09090B",
       "favicon": "./assets/favicon.png"
     },
     "plugins": [

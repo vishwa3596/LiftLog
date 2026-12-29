@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Image, Modal, Pressable, ScrollView, Text, View } from 'react-native'
+import { Image, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native'
+import { ExerciseAnimation } from '@liftlog/exercise-animations'
 import { ExerciseLibraryItem } from '../types'
 import { appStyles } from '../styles/appStyles'
 
@@ -15,9 +16,13 @@ const pretty = (values: string[] | undefined, fallback: string) =>
 
 export function ExerciseDetailsModal({ exercise, onClose }: ExerciseDetailsModalProps) {
   const [tab, setTab] = useState<DetailsTab>('muscles')
+  const [isPlaying, setIsPlaying] = useState(true)
 
   useEffect(() => {
-    if (exercise) setTab('muscles')
+    if (exercise) {
+      setTab('muscles')
+      setIsPlaying(true)
+    }
   }, [exercise?.id])
 
   if (!exercise) return null
@@ -25,6 +30,8 @@ export function ExerciseDetailsModal({ exercise, onClose }: ExerciseDetailsModal
   const targets = pretty(exercise.targetMuscles, exercise.primaryMuscle)
   const bodyParts = pretty(exercise.bodyParts, exercise.category)
   const equipment = exercise.equipment || 'Not specified'
+  const showWebAnimation = Platform.OS === 'web' && Boolean(exercise.animationId)
+
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <View style={appStyles.exerciseDetailsBackdrop}>
@@ -40,7 +47,25 @@ export function ExerciseDetailsModal({ exercise, onClose }: ExerciseDetailsModal
             </Pressable>
           </View>
 
-          {exercise.imageUrl ? (
+          {showWebAnimation && exercise.animationId ? (
+            <View style={appStyles.exerciseAnimationStage}>
+              <ExerciseAnimation
+                exerciseId={exercise.animationId}
+                isPlaying={isPlaying}
+                className="liftlog-anim-stage"
+              />
+              <Pressable
+                onPress={() => setIsPlaying((playing) => !playing)}
+                style={appStyles.exerciseAnimationToggle}
+                accessibilityRole="button"
+                accessibilityLabel={isPlaying ? 'Pause animation' : 'Play animation'}
+              >
+                <Text style={appStyles.exerciseAnimationToggleText}>
+                  {isPlaying ? 'Pause' : 'Play'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : exercise.imageUrl ? (
             <Image source={{ uri: exercise.imageUrl }} style={appStyles.exerciseDetailsImage} resizeMode="contain" />
           ) : null}
 
@@ -97,7 +122,7 @@ export function ExerciseDetailsModal({ exercise, onClose }: ExerciseDetailsModal
             ) : (
               <Text style={appStyles.exerciseDetailsBody}>Instructions are not available for this exercise.</Text>
             )}
-            <Text style={appStyles.exerciseDetailsAttribution}>Exercise data by Free Exercise DB</Text>
+            <Text style={appStyles.exerciseDetailsAttribution}>Animated exercises by LiftLog Animator</Text>
           </ScrollView>
         </View>
       </View>

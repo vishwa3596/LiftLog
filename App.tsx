@@ -1,574 +1,458 @@
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { Alert, Pressable, SafeAreaView, ScrollView, Text, View } from 'react-native'
-import { CreateRoutineModal } from './src/components/CreateRoutineModal'
-import { EditHistorySessionModal } from './src/components/EditHistorySessionModal'
-import { ExerciseDetailsModal } from './src/components/ExerciseDetailsModal'
-import { ExerciseLibraryScreen } from './src/components/ExerciseLibraryScreen'
-import { createSeedState } from './src/data/seed'
-import { useExerciseCatalog } from './src/hooks/useExerciseCatalog'
-import { resolveExerciseDetails } from './src/lib/exerciseCatalog'
+import { Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native'
+import { EmailSyncModal } from './src/components/shared/EmailSyncModal'
+import { ExerciseAnimationModal } from './src/components/shared/ExerciseAnimationModal'
 import {
-  createActiveWorkoutFromRoutine,
-  createCompletedExerciseFromActive,
-  createFreeWorkout,
-  createId,
-  createLiveWorkoutExerciseFromLibrary,
-  createRoutineFromExercises,
-  createRoutineExerciseFromLibrary,
-  getRepRangeMaximum,
-  getWorkoutDurationMinutes,
-  rebuildSessionPreviousLabels,
-} from './src/lib/workout'
-import { loadAppState, saveAppState } from './src/lib/storage'
-import { HistoryScreen } from './src/screens/HistoryScreen'
-import { RoutinesScreen } from './src/screens/RoutinesScreen'
-import { WorkoutScreen } from './src/screens/WorkoutScreen'
-import { appStyles } from './src/styles/appStyles'
-import {
+  ActiveWorkout,
   AppState,
+  AppTab,
   CompletedSession,
-  ExerciseLibraryItem,
-  ExercisePlan,
-  PlannedExercise,
+  ExerciseItem,
+  Goal,
   Routine,
-  RoutineSetTemplate,
-  TabKey,
-} from './src/types'
+} from './src/domain/types'
+import {
+  buildCompletedSession,
+  createActiveWorkoutFromRoutine,
+  createId,
+} from './src/domain/workout'
+import { GoalsView } from './src/features/goals/GoalsView'
+import { HistoryView } from './src/features/history/HistoryView'
+import { RoutineExerciseDetailScreen } from './src/features/routines/RoutineExerciseDetailScreen'
+import { RoutinesView } from './src/features/routines/RoutinesView'
+import { ActiveWorkoutView } from './src/features/workout/ActiveWorkoutView'
+import { createInitialAppState, loadAppState, saveAppState } from './src/storage/appStorage'
+import {
+  deleteGoalFromCloud,
+  deleteRoutineFromCloud,
+  deleteSessionFromCloud,
+  ensureCloudUser,
+  pullCloudData,
+  pushAllToCloud,
+  pushGoalToCloud,
+  pushRoutineToCloud,
+  pushSessionsBatchToCloud,
+  pushSessionToCloud,
+} from './src/storage/supabaseSync'
+import { colors, radii } from './src/theme/tokens'
 
-const HOME_TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'workout', label: 'Workout' },
+const DOCK_TABS: Array<{ key: Exclude<AppTab, 'workout'>; label: string }> = [
+  { key: 'routines', label: 'Routines' },
+  { key: 'goals', label: 'Goals' },
   { key: 'history', label: 'History' },
 ]
 
-type LibraryModalMode =
-  | { type: 'routine'; routineId: string; routineExerciseId?: string }
-  | { type: 'workout'; activeExerciseId?: string }
-  | null
+const mergeById = <T extends { id: string }>(incoming: T[], existing: T[]): T[] => {
+  const map = new Map<string, T>()
+  for (const item of existing) map.set(item.id, item)
+  for (const item of incoming) map.set(item.id, item)
+  return Array.from(map.values())
+}
 
 export default function App() {
-  const [appState, setAppState] = useState<AppState>(createSeedState())
-  const { exercises: exerciseCatalog, hasMore: hasMoreExercises, isLoading: isLoadingExercises, isCatalogReady: isExerciseCatalogReady, error: exerciseCatalogError, loadAll: loadAllExercises } = useExerciseCatalog()
-  const [isHydrated, setIsHydrated] = useState(false)
-  const [isActiveWorkoutScreen, setIsActiveWorkoutScreen] = useState(false)
-  const [libraryModalMode, setLibraryModalMode] = useState<LibraryModalMode>(null)
-  const [isCreateRoutineVisible, setIsCreateRoutineVisible] = useState(false)
-  const [routineBeingEditedId, setRoutineBeingEditedId] = useState<string | null>(null)
-  const [historySessionBeingEditedId, setHistorySessionBeingEditedId] = useState<string | null>(null)
-  const [exerciseIdentity, setExerciseIdentity] = useState<Pick<ExerciseLibraryItem, 'id' | 'name' | 'primaryMuscle' | 'category'> | null>(null)
-  const [workoutTabPressKey, setWorkoutTabPressKey] = useState(0)
-  const [tick, setTick] = useState(Date.now())
-  const [storageError, setStorageError] = useState('')
-
-  const exerciseDetails = exerciseIdentity ? resolveExerciseDetails(exerciseCatalog, exerciseIdentity) : null
-  const showExerciseDetails = (id: string, name: string, primaryMuscle: string, category: string) =>
-    setExerciseIdentity({ id, name, primaryMuscle, category })
+  const [state, setState] = useState<AppState>(() => createInitialAppState())
+  const [hydrated, setHydrated] = useState(false)
+  const [previewExercise, setPreviewExercise] = useState<ExerciseItem | null>(null)
+  const [routineDetailExercise, setRoutineDetailExercise] = useState<ExerciseItem | null>(null)
+  const [syncModalOpen, setSyncModalOpen] = useState(false)
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [syncStatus, setSyncStatus] = useState('')
 
   useEffect(() => {
-    loadAppState().then((state) => {
-      setAppState(state)
-      setIsActiveWorkoutScreen(Boolean(state.activeWorkout))
-      setIsHydrated(true)
+    let active = true
+    void loadAppState().then((loaded) => {
+      if (!active) return
+      setState(loaded)
+      setHydrated(true)
+
+      if (loaded.cloudUserId) {
+        void pullCloudData(loaded.cloudUserId)
+          .then((cloud) => {
+            if (!active) return
+            setState((prev) => ({
+              ...prev,
+              routines: mergeById(cloud.routines, prev.routines),
+              goals: mergeById(cloud.goals, prev.goals),
+              sessions: mergeById(cloud.sessions, prev.sessions),
+            }))
+          })
+          .catch(() => {})
+      }
     })
+    return () => {
+      active = false
+    }
   }, [])
 
   useEffect(() => {
-    if (!isHydrated) return
-    saveAppState(appState).then(() => {
-      if (storageError) setStorageError('')
-    }).catch((error: unknown) => {
-      setStorageError(error instanceof Error ? error.message : 'Could not save workout data.')
-    })
-  }, [appState, isHydrated])
+    if (!hydrated) return
+    void saveAppState(state)
+  }, [state, hydrated])
 
-  useEffect(() => {
-    if (!appState.activeWorkout || !isActiveWorkoutScreen) return
-    setTick(Date.now())
-    const interval = setInterval(() => setTick(Date.now()), 1000)
-    return () => clearInterval(interval)
-  }, [appState.activeWorkout?.id, isActiveWorkoutScreen])
+  const handleConnectEmail = async (email: string) => {
+    setIsSyncing(true)
+    setSyncStatus('')
+    try {
+      const user = await ensureCloudUser(email)
+      const cloud = await pullCloudData(user.id)
 
-  const activeWorkout = appState.activeWorkout
-  const historySessionBeingEdited = appState.sessions.find((session) => session.id === historySessionBeingEditedId) ?? null
-  const activeWorkoutElapsedSeconds = activeWorkout
-    ? Math.max(0, Math.floor((tick - new Date(activeWorkout.startedAt).getTime()) / 1000))
-    : 0
+      const mergedRoutines = mergeById(cloud.routines, state.routines)
+      const mergedGoals = mergeById(cloud.goals, state.goals)
+      const mergedSessions = mergeById(cloud.sessions, state.sessions)
 
-  const selectTab = (tab: TabKey) => {
-    setIsActiveWorkoutScreen(false)
-    if (tab === 'workout') setWorkoutTabPressKey((key) => key + 1)
-    setAppState((state) => ({ ...state, selectedTab: tab }))
-  }
+      await pushAllToCloud(user.id, {
+        routines: mergedRoutines,
+        goals: mergedGoals,
+        sessions: mergedSessions,
+      })
 
-  const createRoutine = (name: string, exercises: PlannedExercise[], routineId?: string) => {
-    setAppState((state) => {
-      const routine = createRoutineFromExercises(name, exercises, state.routines.length)
-      if (routineId) {
-        const existing = state.routines.find((item) => item.id === routineId)
-        if (existing) {
-          const existingIdsByExercise = new Map<string, string[]>(existing.exercises.reduce((entries, exercise) => {
-            const ids = entries.get(exercise.exerciseId) ?? []
-            ids.push(exercise.id)
-            entries.set(exercise.exerciseId, ids)
-            return entries
-          }, new Map<string, string[]>()))
-          const preservedRoutine = {
-            ...routine,
-            id: existing.id,
-            color: existing.color,
-            exercises: routine.exercises.map((exercise) => {
-              const matchingIds = existingIdsByExercise.get(exercise.exerciseId)
-              const preservedId = matchingIds?.shift()
-              return preservedId ? { ...exercise, id: preservedId } : exercise
-            }),
-          }
-          return {
-            ...state,
-            routines: state.routines.map((item) => item.id === routineId
-              ? preservedRoutine
-              : item),
-            selectedRoutineId: existing.id,
-            selectedTab: 'workout',
-          }
-        }
-      }
-      return {
-        ...state,
-        routines: [routine, ...state.routines],
-        selectedRoutineId: routine.id,
-        selectedTab: 'workout',
-      }
-    })
-    setIsCreateRoutineVisible(false)
-    setRoutineBeingEditedId(null)
-  }
-
-  const startRoutine = (routine: Routine) => {
-    if (activeWorkout) {
-      Alert.alert('Workout in progress', 'Finish or resume the current workout before starting another.')
-      setIsActiveWorkoutScreen(true)
-      return
+      setState((prev) => ({
+        ...prev,
+        userEmail: user.email,
+        cloudUserId: user.id,
+        routines: mergedRoutines,
+        goals: mergedGoals,
+        sessions: mergedSessions,
+      }))
+      setSyncStatus(`Synced as ${user.email}`)
+    } finally {
+      setIsSyncing(false)
     }
+  }
 
-    setAppState((state) => ({
-      ...state,
-      activeWorkout: createActiveWorkoutFromRoutine(routine, state.sessions),
+  const handleStartRoutine = (routine: Routine) => {
+    const activeWorkout = createActiveWorkoutFromRoutine(routine, state.sessions)
+    setRoutineDetailExercise(null)
+    setState((prev) => ({
+      ...prev,
+      activeWorkout,
       selectedTab: 'workout',
     }))
-    setIsActiveWorkoutScreen(true)
-    setTick(Date.now())
   }
 
-  const startFreeWorkout = (name: string) => {
-    if (activeWorkout) {
-      Alert.alert('Workout in progress', 'Finish or resume the current workout before starting another.')
-      setIsActiveWorkoutScreen(true)
-      return
+  const handleStartBlankWorkout = () => {
+    const blank: ActiveWorkout = {
+      id: createId('workout'),
+      routineId: 'custom',
+      routineName: 'Quick Workout',
+      routineColor: colors.primary,
+      startedAt: new Date().toISOString(),
+      notes: '',
+      exercises: [],
     }
-
-    setAppState((state) => ({ ...state, activeWorkout: createFreeWorkout(name), selectedTab: 'workout' }))
-    setIsActiveWorkoutScreen(true)
-    setTick(Date.now())
-  }
-
-  const addRoutineExercise = (
-    routineId: string,
-    exercise: ExerciseLibraryItem,
-    plan?: ExercisePlan,
-    targetSets?: RoutineSetTemplate[],
-    targetRepMode?: 'reps' | 'range',
-  ) => {
-    setAppState((state) => ({
-      ...state,
-      routines: state.routines.map((routine) =>
-        routine.id === routineId
-          ? { ...routine, exercises: [...routine.exercises, createRoutineExerciseFromLibrary(exercise, plan, targetSets, targetRepMode)] }
-          : routine,
-      ),
-    }))
-    setLibraryModalMode(null)
-  }
-
-  const replaceRoutineExercise = (routineId: string, routineExerciseId: string, exercise: ExerciseLibraryItem) => {
-    setAppState((state) => ({
-      ...state,
-      routines: state.routines.map((routine) =>
-        routine.id === routineId
-          ? {
-              ...routine,
-              exercises: routine.exercises.map((entry) =>
-                entry.id === routineExerciseId
-                  ? { ...entry, exerciseId: exercise.id, name: exercise.name, primaryMuscle: exercise.primaryMuscle, category: exercise.category }
-                  : entry,
-              ),
-            }
-          : routine,
-      ),
-    }))
-    setLibraryModalMode(null)
-  }
-
-  const renameRoutine = (routineId: string, name: string) => {
-    setAppState((state) => ({
-      ...state,
-      routines: state.routines.map((routine) => routine.id === routineId ? { ...routine, name } : routine),
+    setRoutineDetailExercise(null)
+    setState((prev) => ({
+      ...prev,
+      activeWorkout: blank,
+      selectedTab: 'workout',
     }))
   }
 
-  const deleteRoutine = (routineId: string) => {
-    setAppState((state) => {
-      const routines = state.routines.filter((routine) => routine.id !== routineId)
-      return {
-        ...state,
-        routines,
-        selectedRoutineId: routines[0]?.id ?? '',
-      }
-    })
-  }
-
-  const deleteRoutineExercise = (routineId: string, exerciseId: string) => {
-    setAppState((state) => ({
-      ...state,
-      routines: state.routines.map((routine) => routine.id === routineId
-        ? { ...routine, exercises: routine.exercises.filter((exercise) => exercise.id !== exerciseId) }
-        : routine),
+  const handleFinishWorkout = () => {
+    if (!state.activeWorkout) return
+    const completed = buildCompletedSession(state.activeWorkout)
+    setState((prev) => ({
+      ...prev,
+      activeWorkout: null,
+      sessions: completed.exercises.length > 0 ? [completed, ...prev.sessions] : prev.sessions,
+      selectedTab: 'history',
     }))
-  }
-
-  const saveRoutineSets = (
-    routineId: string,
-    exerciseId: string,
-    sets: RoutineSetTemplate[],
-    repMode: 'reps' | 'range',
-  ) => {
-    setAppState((state) => ({
-      ...state,
-      routines: state.routines.map((routine) => routine.id !== routineId ? routine : {
-        ...routine,
-        exercises: routine.exercises.map((exercise) => exercise.id !== exerciseId ? exercise : {
-          ...exercise,
-          targetSets: sets,
-          targetRepMode: repMode,
-        }),
-      }),
-    }))
-  }
-
-  const addExerciseToActiveWorkout = (
-    exercise: ExerciseLibraryItem,
-    plan?: ExercisePlan,
-    targetSets?: RoutineSetTemplate[],
-    targetRepMode?: 'reps' | 'range',
-  ) => {
-    setAppState((state) => {
-      if (!state.activeWorkout) return state
-      const mode = libraryModalMode
-      const nextExercise = createLiveWorkoutExerciseFromLibrary(exercise, state.sessions, plan, targetSets, targetRepMode)
-      return {
-        ...state,
-        activeWorkout: {
-          ...state.activeWorkout,
-          exercises: mode?.type === 'workout' && mode.activeExerciseId
-            ? state.activeWorkout.exercises.map((entry) => entry.id === mode.activeExerciseId
-                ? { ...nextExercise, id: entry.id, sets: entry.sets, targetRepRange: entry.targetRepRange }
-                : entry)
-            : [...state.activeWorkout.exercises, nextExercise],
-        },
-      }
-    })
-    setLibraryModalMode(null)
-  }
-
-  const updateActiveSet = (
-    exerciseId: string,
-    setId: string,
-    field: 'actualWeight' | 'actualReps',
-    value: string,
-  ) => {
-    setAppState((state) => state.activeWorkout ? {
-      ...state,
-      activeWorkout: {
-        ...state.activeWorkout,
-        exercises: state.activeWorkout.exercises.map((exercise) => exercise.id === exerciseId
-          ? { ...exercise, sets: exercise.sets.map((set) => set.id === setId ? { ...set, [field]: value } : set) }
-          : exercise),
-      },
-    } : state)
-  }
-
-  const toggleActiveSet = (exerciseId: string, setId: string) => {
-    setAppState((state) => {
-      if (!state.activeWorkout) return state
-      return {
-        ...state,
-        activeWorkout: {
-          ...state.activeWorkout,
-          exercises: state.activeWorkout.exercises.map((exercise) => exercise.id !== exerciseId ? exercise : {
-            ...exercise,
-            sets: exercise.sets.map((set) => {
-              if (set.id !== setId) return set
-              const completing = !set.completed
-              if (!completing) return { ...set, completed: false }
-              const targetRange = set.targetRepRange ?? exercise.targetRepRange ?? ''
-              const repMode = exercise.targetRepMode ?? (targetRange.includes('-') ? 'range' : 'reps')
-              const defaultReps = repMode === 'range'
-                ? getRepRangeMaximum(targetRange || '8-10')
-                : set.targetReps
-              return {
-                ...set,
-                actualReps: set.actualReps.trim() ? set.actualReps : String(defaultReps),
-                completed: true,
-              }
-            }),
-          }),
-        },
-      }
-    })
-  }
-
-  const addActiveSet = (exerciseId: string) => {
-    setAppState((state) => state.activeWorkout ? {
-      ...state,
-      activeWorkout: {
-        ...state.activeWorkout,
-        exercises: state.activeWorkout.exercises.map((exercise) => {
-          if (exercise.id !== exerciseId) return exercise
-          const previous = exercise.sets[exercise.sets.length - 1]
-          return { ...exercise, sets: [...exercise.sets, {
-            id: createId('active-set'),
-            previousLabel: previous?.previousLabel ?? '--',
-            targetWeight: previous?.targetWeight ?? 0,
-            targetReps: previous?.targetReps ?? 10,
-            targetRepRange: previous?.targetRepRange ?? exercise.targetRepRange ?? '8-10',
-            actualWeight: previous?.actualWeight ?? '',
-            actualReps: '',
-            completed: false,
-          }] }
-        }),
-      },
-    } : state)
-  }
-
-  const updateWorkoutNotes = (notes: string) => {
-    setAppState((state) => state.activeWorkout
-      ? { ...state, activeWorkout: { ...state.activeWorkout, notes } }
-      : state)
-  }
-
-  const deleteActiveExercise = (exerciseId: string) => {
-    setAppState((state) => state.activeWorkout ? {
-      ...state,
-      activeWorkout: {
-        ...state.activeWorkout,
-        exercises: state.activeWorkout.exercises.filter((exercise) => exercise.id !== exerciseId),
-      },
-    } : state)
-  }
-
-  const deleteActiveSet = (exerciseId: string, setId: string) => {
-    setAppState((state) => state.activeWorkout ? {
-      ...state,
-      activeWorkout: {
-        ...state.activeWorkout,
-        exercises: state.activeWorkout.exercises.map((exercise) => exercise.id === exerciseId
-          ? { ...exercise, sets: exercise.sets.filter((set) => set.id !== setId) }
-          : exercise),
-      },
-    } : state)
-  }
-
-  const discardWorkout = () => {
-    setAppState((state) => ({ ...state, activeWorkout: null, selectedTab: 'workout' }))
-    setIsActiveWorkoutScreen(false)
-  }
-
-  const deleteHistorySession = (sessionId: string) => {
-    setAppState((state) => {
-      const sessions = rebuildSessionPreviousLabels(state.sessions.filter((session) => session.id !== sessionId))
-      return { ...state, sessions }
-    })
-  }
-
-  const saveHistorySession = (editedSession: CompletedSession) => {
-    setAppState((state) => ({
-      ...state,
-      sessions: rebuildSessionPreviousLabels(state.sessions.map((session) =>
-        session.id === editedSession.id ? editedSession : session,
-      )),
-    }))
-    setHistorySessionBeingEditedId(null)
-  }
-
-  const finishWorkout = () => {
-    setAppState((state) => {
-      const workout = state.activeWorkout
-      if (!workout) return state
-      const session: CompletedSession = {
-        id: createId('session'),
-        routineId: workout.routineId,
-        routineName: workout.routineName,
-        routineColor: workout.routineColor,
-        startedAt: workout.startedAt,
-        finishedAt: new Date().toISOString(),
-        durationMinutes: getWorkoutDurationMinutes(workout.startedAt),
-        notes: workout.notes.trim(),
-        exercises: workout.exercises.map(createCompletedExerciseFromActive).filter((exercise) => exercise.sets.length > 0),
-      }
-      return { ...state, sessions: [session, ...state.sessions], activeWorkout: null, selectedTab: 'history' }
-    })
-    setIsActiveWorkoutScreen(false)
-  }
-
-  const selectLibraryExercise = (
-    exercise: ExerciseLibraryItem,
-    plan?: ExercisePlan,
-    targetSets?: RoutineSetTemplate[],
-    targetRepMode?: 'reps' | 'range',
-  ) => {
-    if (!libraryModalMode) return
-    if (libraryModalMode.type === 'routine') {
-      if (libraryModalMode.routineExerciseId) {
-        replaceRoutineExercise(libraryModalMode.routineId, libraryModalMode.routineExerciseId, exercise)
-      } else {
-        addRoutineExercise(libraryModalMode.routineId, exercise, plan, targetSets, targetRepMode)
-      }
-    } else {
-      addExerciseToActiveWorkout(exercise, plan, targetSets, targetRepMode)
+    if (state.cloudUserId && completed.exercises.length > 0) {
+      void pushSessionToCloud(state.cloudUserId, completed).catch(() => {})
     }
   }
 
-  const isWorkoutTab = appState.selectedTab === 'workout'
-  const selectedTabLabel = isWorkoutTab ? 'Workout' : 'History'
-  const homeContent = isWorkoutTab ? (
-    <RoutinesScreen
-      routines={appState.routines}
-      workoutTabPressKey={workoutTabPressKey}
-      onSelectRoutine={(routineId) => setAppState((state) => ({ ...state, selectedRoutineId: routineId }))}
-      onStartRoutine={startRoutine}
-      onStartFreeWorkout={startFreeWorkout}
-      onOpenCreateRoutine={() => setIsCreateRoutineVisible(true)}
-      onOpenAddExercise={(routineId) => setLibraryModalMode({ type: 'routine', routineId })}
-      onRenameRoutine={renameRoutine}
-      onDeleteRoutine={deleteRoutine}
-      onEditRoutine={(routineId) => {
-        setRoutineBeingEditedId(routineId)
-        setIsCreateRoutineVisible(true)
-      }}
-      onReplaceExercise={(routineId, routineExerciseId) => setLibraryModalMode({ type: 'routine', routineId, routineExerciseId })}
-      onDeleteExercise={deleteRoutineExercise}
-      onSaveRoutineSets={saveRoutineSets}
-      onShowExerciseDetails={showExerciseDetails}
-    />
-  ) : (
-    <HistoryScreen
-      sessions={appState.sessions}
-      onDeleteSession={deleteHistorySession}
-      onEditSession={(session) => setHistorySessionBeingEditedId(session.id)}
-      onShowExerciseDetails={showExerciseDetails}
-    />
-  )
+  const handleSaveRoutine = (routine: Routine) => {
+    setState((prev) => {
+      const exists = prev.routines.some((r) => r.id === routine.id)
+      return {
+        ...prev,
+        routines: exists
+          ? prev.routines.map((r) => (r.id === routine.id ? routine : r))
+          : [routine, ...prev.routines],
+      }
+    })
+    if (state.cloudUserId) {
+      void pushRoutineToCloud(state.cloudUserId, routine).catch(() => {})
+    }
+  }
+
+  const handleDeleteRoutine = (routineId: string) => {
+    setState((prev) => ({
+      ...prev,
+      routines: prev.routines.filter((r) => r.id !== routineId),
+    }))
+    if (state.cloudUserId) {
+      void deleteRoutineFromCloud(state.cloudUserId, routineId).catch(() => {})
+    }
+  }
+
+  const handleSaveGoal = (goal: Goal) => {
+    setState((prev) => {
+      const exists = prev.goals.some((g) => g.id === goal.id)
+      return {
+        ...prev,
+        goals: exists
+          ? prev.goals.map((g) => (g.id === goal.id ? goal : g))
+          : [goal, ...prev.goals],
+      }
+    })
+    if (state.cloudUserId) {
+      void pushGoalToCloud(state.cloudUserId, goal).catch(() => {})
+    }
+  }
+
+  const handleDeleteGoal = (goalId: string) => {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.filter((g) => g.id !== goalId),
+    }))
+    if (state.cloudUserId) {
+      void deleteGoalFromCloud(state.cloudUserId, goalId).catch(() => {})
+    }
+  }
+
+  const handleUpdateSession = (updated: CompletedSession) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => (s.id === updated.id ? updated : s)),
+    }))
+    if (state.cloudUserId) {
+      void pushSessionToCloud(state.cloudUserId, updated).catch(() => {})
+    }
+  }
+
+  const handleDeleteSession = (sessionId: string) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.filter((s) => s.id !== sessionId),
+    }))
+    if (state.cloudUserId) {
+      void deleteSessionFromCloud(state.cloudUserId, sessionId).catch(() => {})
+    }
+  }
+
+  const handleImportSessions = (imported: CompletedSession[]) => {
+    setState((prev) => ({
+      ...prev,
+      sessions: mergeById(imported, prev.sessions),
+    }))
+    if (state.cloudUserId && imported.length > 0) {
+      void pushSessionsBatchToCloud(state.cloudUserId, imported).catch(() => {})
+    }
+  }
+
+  const isTrainingFullScreen = state.selectedTab === 'workout' && state.activeWorkout !== null
 
   return (
-    <SafeAreaView style={appStyles.safeArea}>
-      <StatusBar style="dark" />
-      <View style={appStyles.appBackground}>
-        {isActiveWorkoutScreen && activeWorkout ? (
-          <ScrollView style={appStyles.scrollView} contentContainerStyle={appStyles.scrollContent} keyboardShouldPersistTaps="handled">
-            <WorkoutScreen
-              activeWorkout={activeWorkout}
-              elapsedSeconds={activeWorkoutElapsedSeconds}
-              onBack={() => setIsActiveWorkoutScreen(false)}
-              onFinishWorkout={finishWorkout}
-              onDiscardWorkout={discardWorkout}
-              onOpenAddExercise={() => setLibraryModalMode({ type: 'workout' })}
-              onUpdateWorkoutNotes={updateWorkoutNotes}
-              onAddSet={addActiveSet}
-              onUpdateSet={updateActiveSet}
-              onToggleSet={toggleActiveSet}
-              onDeleteSet={deleteActiveSet}
-              onDeleteExercise={deleteActiveExercise}
-              onReplaceExercise={(activeExerciseId) => setLibraryModalMode({ type: 'workout', activeExerciseId })}
-              onShowExerciseDetails={showExerciseDetails}
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="light" />
+      <View style={styles.shell}>
+        <View style={styles.content}>
+          {isTrainingFullScreen ? (
+            <ActiveWorkoutView
+              workout={state.activeWorkout}
+              routines={state.routines}
+              sessions={state.sessions}
+              onStartRoutine={handleStartRoutine}
+              onStartBlank={handleStartBlankWorkout}
+              onUpdateWorkout={(next) => setState((prev) => ({ ...prev, activeWorkout: next }))}
+              onFinishWorkout={handleFinishWorkout}
+              onDiscardWorkout={() =>
+                setState((prev) => ({ ...prev, activeWorkout: null, selectedTab: 'routines' }))
+              }
+              onMinimize={() => setState((prev) => ({ ...prev, selectedTab: 'routines' }))}
+              onPreviewExercise={setPreviewExercise}
             />
-          </ScrollView>
-        ) : (
-          <>
-            <View style={appStyles.header}>
-              <Text style={appStyles.appTitle}>LiftLog</Text>
-              <Text style={appStyles.appSubtitle}>{selectedTabLabel}</Text>
-            </View>
-            {storageError ? <Text style={appStyles.storageWarning}>{storageError}</Text> : null}
-            <ScrollView style={appStyles.scrollView} contentContainerStyle={appStyles.scrollContent} keyboardShouldPersistTaps="handled">
-              {homeContent}
-            </ScrollView>
-            {activeWorkout ? (
-              <Pressable onPress={() => setIsActiveWorkoutScreen(true)} style={appStyles.resumeWorkout}>
-                <Text style={appStyles.resumeWorkoutText}>Workout in progress · Tap to resume</Text>
-              </Pressable>
-            ) : null}
-            <View style={appStyles.tabBar}>
-              {HOME_TABS.map((tab) => (
-                <Pressable
-                  key={tab.key}
-                  onPress={() => selectTab(tab.key)}
-                  style={[appStyles.tabButton, appState.selectedTab === tab.key && appStyles.tabButtonActive]}
-                >
-                  <Text style={[appStyles.tabButtonText, appState.selectedTab === tab.key && appStyles.tabButtonTextActive]}>
-                    {tab.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </>
-        )}
-        {libraryModalMode ? (
-          <View style={appStyles.exerciseLibraryOverlay}>
-            <ExerciseLibraryScreen
-              title="Exercise library"
-              exercises={exerciseCatalog}
-              configureExercise={false}
-              hasMore={hasMoreExercises}
-              isLoading={isLoadingExercises}
-              isCatalogReady={isExerciseCatalogReady}
-              catalogError={exerciseCatalogError}
-              onLoadMore={loadAllExercises}
-              onBack={() => setLibraryModalMode(null)}
-              onSelect={selectLibraryExercise}
+          ) : state.selectedTab === 'goals' ? (
+            <GoalsView
+              goals={state.goals}
+              sessions={state.sessions}
+              onSaveGoal={handleSaveGoal}
+              onDeleteGoal={handleDeleteGoal}
+              onPreviewExercise={setPreviewExercise}
             />
+          ) : state.selectedTab === 'history' ? (
+            <HistoryView
+              sessions={state.sessions}
+              onUpdateSession={handleUpdateSession}
+              onDeleteSession={handleDeleteSession}
+              onImportSessions={handleImportSessions}
+              onPreviewExercise={setPreviewExercise}
+            />
+          ) : routineDetailExercise ? (
+            <RoutineExerciseDetailScreen
+              exercise={routineDetailExercise}
+              sessions={state.sessions}
+              onBack={() => setRoutineDetailExercise(null)}
+            />
+          ) : (
+            <RoutinesView
+              routines={state.routines}
+              sessions={state.sessions}
+              hasActiveWorkout={state.activeWorkout !== null}
+              userEmail={state.userEmail}
+              onOpenSync={() => setSyncModalOpen(true)}
+              onStartRoutine={handleStartRoutine}
+              onSaveRoutine={handleSaveRoutine}
+              onDeleteRoutine={handleDeleteRoutine}
+              onPreviewExercise={setRoutineDetailExercise}
+            />
+          )}
+        </View>
+
+        {/* Contextual Floating Live Workout Bar (when minimized) */}
+        {!isTrainingFullScreen && state.activeWorkout ? (
+          <View style={styles.liveBarWrap}>
+            <Pressable
+              onPress={() => setState((prev) => ({ ...prev, selectedTab: 'workout' }))}
+              style={styles.liveBar}
+              accessibilityRole="button"
+            >
+              <View style={styles.liveBarLeft}>
+                <View style={styles.liveDot} />
+                <Text style={styles.liveBarLabel} numberOfLines={1}>
+                  LIVE · {state.activeWorkout.routineName}
+                </Text>
+              </View>
+              <Text style={styles.liveBarResume}>Resume →</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Scalable 3-Tab Floating Pill Dock (Routines · Goals · History) */}
+        {!isTrainingFullScreen ? (
+          <View style={styles.dockWrap}>
+            <View style={styles.dock}>
+              {DOCK_TABS.map((tab) => {
+                const active =
+                  state.selectedTab === tab.key ||
+                  (state.selectedTab === 'workout' && tab.key === 'routines')
+                return (
+                  <Pressable
+                    key={tab.key}
+                    onPress={() => {
+                      setRoutineDetailExercise(null)
+                      setState((prev) => ({ ...prev, selectedTab: tab.key }))
+                    }}
+                    style={[styles.dockBtn, active && styles.dockBtnActive]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <Text style={[styles.dockText, active && styles.dockTextActive]}>
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                )
+              })}
+            </View>
           </View>
         ) : null}
       </View>
 
-      <CreateRoutineModal
-        visible={isCreateRoutineVisible}
-        initialRoutine={appState.routines.find((routine) => routine.id === routineBeingEditedId) ?? null}
-        exercises={exerciseCatalog}
-        hasMoreExercises={hasMoreExercises}
-        isLoadingExercises={isLoadingExercises}
-        isExerciseCatalogReady={isExerciseCatalogReady}
-        exerciseCatalogError={exerciseCatalogError}
-        onLoadMoreExercises={loadAllExercises}
-        onClose={() => {
-          setIsCreateRoutineVisible(false)
-          setRoutineBeingEditedId(null)
-        }}
-        onShowExerciseDetails={showExerciseDetails}
-        onSave={createRoutine}
+      <ExerciseAnimationModal
+        exercise={previewExercise}
+        sessions={state.sessions}
+        onClose={() => setPreviewExercise(null)}
       />
-      <EditHistorySessionModal
-        visible={historySessionBeingEditedId !== null}
-        session={historySessionBeingEdited}
-        exerciseLibrary={exerciseCatalog}
-        hasMoreExercises={hasMoreExercises}
-        isLoadingExercises={isLoadingExercises}
-        isExerciseCatalogReady={isExerciseCatalogReady}
-        exerciseCatalogError={exerciseCatalogError}
-        onLoadMoreExercises={loadAllExercises}
-        onClose={() => setHistorySessionBeingEditedId(null)}
-        onShowExerciseDetails={showExerciseDetails}
-        onSave={saveHistorySession}
+
+      <EmailSyncModal
+        visible={syncModalOpen}
+        currentEmail={state.userEmail}
+        isSyncing={isSyncing}
+        syncStatus={syncStatus}
+        onClose={() => setSyncModalOpen(false)}
+        onConnectEmail={handleConnectEmail}
       />
-      <ExerciseDetailsModal exercise={exerciseDetails} onClose={() => setExerciseIdentity(null)} />
     </SafeAreaView>
   )
 }
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+  shell: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+    backgroundColor: colors.bg,
+  },
+  content: {
+    flex: 1,
+  },
+  liveBarWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 6,
+  },
+  liveBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: radii.lg,
+    backgroundColor: colors.successSoft,
+    borderWidth: 1,
+    borderColor: colors.successBorder,
+  },
+  liveBarLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+  },
+  liveDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.success,
+  },
+  liveBarLabel: {
+    color: colors.success,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  liveBarResume: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  dockWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 14,
+  },
+  dock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    padding: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  dockBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dockBtnActive: {
+    backgroundColor: colors.primary,
+  },
+  dockText: {
+    color: colors.textSecondary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  dockTextActive: {
+    color: colors.primaryText,
+    fontWeight: '800',
+  },
+})

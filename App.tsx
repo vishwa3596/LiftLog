@@ -454,6 +454,8 @@ export default function App() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     backgroundColor: colors.bg,
   },
   loadingWrap: {
@@ -464,6 +466,7 @@ const styles = StyleSheet.create({
   shell: {
     flex: 1,
     width: '100%',
+    height: '100%',
     maxWidth: 560,
     alignSelf: 'center',
     backgroundColor: colors.bg,

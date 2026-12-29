@@ -1,4 +1,4 @@
-const CACHE_NAME = 'liftlog-pwa-v21'
+const CACHE_NAME = 'liftlog-pwa-v22'
 const APP_SHELL_URLS = [
   '/',
   '/index.html',

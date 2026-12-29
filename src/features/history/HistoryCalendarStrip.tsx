@@ -95,16 +95,30 @@ export function HistoryCalendarStrip({
     return map
   }, [sessions])
 
-  // Build last 12 months ending on current month (scrollable horizontally)
+  // Build horizontally scrollable months from earliest logged/imported workout (or 11 months ago) up to current month
   const months = useMemo(() => {
     const now = new Date()
+    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+    let earliest = new Date(now.getFullYear(), now.getMonth() - 11, 1)
+
+    for (const s of sessions) {
+      const d = new Date(s.startedAt)
+      if (!Number.isNaN(d.getTime())) {
+        const mStart = new Date(d.getFullYear(), d.getMonth(), 1)
+        if (mStart.getTime() < earliest.getTime()) {
+          earliest = mStart
+        }
+      }
+    }
+
     const list: MonthDescriptor[] = []
-    for (let offset = 11; offset >= 0; offset -= 1) {
-      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1)
-      list.push(buildMonthDescriptor(d.getFullYear(), d.getMonth()))
+    const cursor = new Date(earliest.getFullYear(), earliest.getMonth(), 1)
+    while (cursor.getTime() <= currentMonthStart.getTime()) {
+      list.push(buildMonthDescriptor(cursor.getFullYear(), cursor.getMonth()))
+      cursor.setMonth(cursor.getMonth() + 1)
     }
     return list
-  }, [])
+  }, [sessions])
 
   // Auto-scroll to current month (rightmost card) on mount
   useEffect(() => {

@@ -220,9 +220,18 @@ export function HistoryView({
             </Text>
             <Text style={styles.emptyCopy}>
               {selectedDateKey
-                ? 'Tap a highlighted date on the calendar or tap Show all.'
-                : 'Finish a workout from Routines to see it logged here.'}
+                ? 'Tap a highlighted flame date on the calendar or tap Show all.'
+                : 'Finish a workout or import your Hevy CSV to populate the calendar and history.'}
             </Text>
+            {!selectedDateKey ? (
+              <Pressable
+                onPress={() => setImportVisible(true)}
+                style={styles.emptyImportBtn}
+                accessibilityRole="button"
+              >
+                <Text style={styles.emptyImportText}>+ Import Hevy CSV</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
       </ScrollView>
@@ -417,4 +426,16 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { color: colors.text, fontSize: 15, fontWeight: '800' },
   emptyCopy: { color: colors.textSecondary, fontSize: 12, textAlign: 'center' },
+  emptyImportBtn: {
+    marginTop: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+  },
+  emptyImportText: {
+    color: colors.primaryText,
+    fontSize: 12,
+    fontWeight: '900',
+  },
 })

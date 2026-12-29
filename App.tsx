@@ -1,7 +1,6 @@
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native'
-import { EmailSyncModal } from './src/components/shared/EmailSyncModal'
+import { ActivityIndicator, Modal, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native'
 import { ExerciseAnimationModal } from './src/components/shared/ExerciseAnimationModal'
 import {
   ActiveWorkout,
@@ -17,23 +16,30 @@ import {
   createActiveWorkoutFromRoutine,
   createId,
 } from './src/domain/workout'
+import { AuthScreen } from './src/features/auth/AuthScreen'
 import { GoalsView } from './src/features/goals/GoalsView'
 import { HistoryView } from './src/features/history/HistoryView'
 import { RoutineExerciseDetailScreen } from './src/features/routines/RoutineExerciseDetailScreen'
 import { RoutinesView } from './src/features/routines/RoutinesView'
 import { ActiveWorkoutView } from './src/features/workout/ActiveWorkoutView'
-import { createInitialAppState, loadAppState, saveAppState } from './src/storage/appStorage'
 import {
+  createFreshAppState,
+  loadUserAppState,
+  saveUserAppState,
+} from './src/storage/appStorage'
+import { supabase } from './src/storage/supabaseClient'
+import {
+  AuthUserProfile,
   deleteGoalFromCloud,
   deleteRoutineFromCloud,
   deleteSessionFromCloud,
-  ensureCloudUser,
+  ensureAuthenticatedUserRow,
   pullCloudData,
-  pushAllToCloud,
   pushGoalToCloud,
   pushRoutineToCloud,
   pushSessionsBatchToCloud,
   pushSessionToCloud,
+  signOutUser,
 } from './src/storage/supabaseSync'
 import { colors, radii } from './src/theme/tokens'
 
@@ -50,76 +56,100 @@ const mergeById = <T extends { id: string }>(incoming: T[], existing: T[]): T[] 
   return Array.from(map.values())
 }
 
+const sortSessionsNewestFirst = (sessions: CompletedSession[]) =>
+  [...sessions].sort(
+    (a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime(),
+  )
+
 export default function App() {
-  const [state, setState] = useState<AppState>(() => createInitialAppState())
-  const [hydrated, setHydrated] = useState(false)
+  const [authReady, setAuthReady] = useState(false)
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null)
+  const [state, setState] = useState<AppState>(() => createFreshAppState())
+  const [hydratedUserId, setHydratedUserId] = useState<string | null>(null)
   const [previewExercise, setPreviewExercise] = useState<ExerciseItem | null>(null)
   const [routineDetailExercise, setRoutineDetailExercise] = useState<ExerciseItem | null>(null)
-  const [syncModalOpen, setSyncModalOpen] = useState(false)
-  const [isSyncing, setIsSyncing] = useState(false)
-  const [syncStatus, setSyncStatus] = useState('')
+  const [accountModalOpen, setAccountModalOpen] = useState(false)
 
+  // 1. Listen to Supabase Auth session (Google OAuth)
   useEffect(() => {
+    if (!supabase) {
+      setAuthReady(true)
+      return
+    }
     let active = true
-    void loadAppState().then((loaded) => {
-      if (!active) return
-      setState(loaded)
-      setHydrated(true)
 
-      if (loaded.cloudUserId) {
-        void pullCloudData(loaded.cloudUserId)
-          .then((cloud) => {
-            if (!active) return
-            setState((prev) => ({
-              ...prev,
-              routines: mergeById(cloud.routines, prev.routines),
-              goals: mergeById(cloud.goals, prev.goals),
-              sessions: mergeById(cloud.sessions, prev.sessions),
-            }))
-          })
-          .catch(() => {})
+    const applySessionUser = (user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null) => {
+      if (!active) return
+      if (user && user.email) {
+        setAuthUser({
+          id: user.id,
+          email: user.email.toLowerCase(),
+          displayName:
+            typeof user.user_metadata?.full_name === 'string'
+              ? user.user_metadata.full_name
+              : undefined,
+        })
+      } else {
+        setAuthUser(null)
+        setHydratedUserId(null)
+        setState(createFreshAppState())
       }
+      setAuthReady(true)
+    }
+
+    void supabase.auth.getSession().then(({ data }) => {
+      applySessionUser(data.session?.user ?? null)
     })
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      applySessionUser(session?.user ?? null)
+    })
+
     return () => {
       active = false
+      listener.subscription.unsubscribe()
     }
   }, [])
 
+  // 2. When authenticated, ensure user row in public.users and load fresh/cloud data for this email
   useEffect(() => {
-    if (!hydrated) return
-    void saveAppState(state)
-  }, [state, hydrated])
+    if (!authUser) return
+    let active = true
 
-  const handleConnectEmail = async (email: string) => {
-    setIsSyncing(true)
-    setSyncStatus('')
-    try {
-      const user = await ensureCloudUser(email)
-      const cloud = await pullCloudData(user.id)
+    const bootstrapUser = async () => {
+      const local = await loadUserAppState(authUser.id, authUser.email)
+      if (!active) return
+      setState(local)
+      setHydratedUserId(authUser.id)
 
-      const mergedRoutines = mergeById(cloud.routines, state.routines)
-      const mergedGoals = mergeById(cloud.goals, state.goals)
-      const mergedSessions = mergeById(cloud.sessions, state.sessions)
-
-      await pushAllToCloud(user.id, {
-        routines: mergedRoutines,
-        goals: mergedGoals,
-        sessions: mergedSessions,
-      })
-
-      setState((prev) => ({
-        ...prev,
-        userEmail: user.email,
-        cloudUserId: user.id,
-        routines: mergedRoutines,
-        goals: mergedGoals,
-        sessions: mergedSessions,
-      }))
-      setSyncStatus(`Synced as ${user.email}`)
-    } finally {
-      setIsSyncing(false)
+      try {
+        await ensureAuthenticatedUserRow(authUser)
+        const cloud = await pullCloudData(authUser.id)
+        if (!active) return
+        setState((prev) => ({
+          ...prev,
+          userEmail: authUser.email,
+          cloudUserId: authUser.id,
+          routines: mergeById(cloud.routines, prev.routines),
+          goals: mergeById(cloud.goals, prev.goals),
+          sessions: sortSessionsNewestFirst(mergeById(cloud.sessions, prev.sessions)),
+        }))
+      } catch {
+        // Offline-first: keep local state if network unavailable
+      }
     }
-  }
+
+    void bootstrapUser()
+    return () => {
+      active = false
+    }
+  }, [authUser?.id, authUser?.email])
+
+  // 3. Persist per-user local cache on state changes
+  useEffect(() => {
+    if (!authUser || hydratedUserId !== authUser.id) return
+    void saveUserAppState(authUser.id, state)
+  }, [state, authUser?.id, hydratedUserId])
 
   const handleStartRoutine = (routine: Routine) => {
     const activeWorkout = createActiveWorkoutFromRoutine(routine, state.sessions)
@@ -155,11 +185,14 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       activeWorkout: null,
-      sessions: completed.exercises.length > 0 ? [completed, ...prev.sessions] : prev.sessions,
+      sessions:
+        completed.exercises.length > 0
+          ? sortSessionsNewestFirst([completed, ...prev.sessions])
+          : prev.sessions,
       selectedTab: 'history',
     }))
-    if (state.cloudUserId && completed.exercises.length > 0) {
-      void pushSessionToCloud(state.cloudUserId, completed).catch(() => {})
+    if (authUser && completed.exercises.length > 0) {
+      void pushSessionToCloud(authUser.id, completed).catch(() => {})
     }
   }
 
@@ -173,8 +206,8 @@ export default function App() {
           : [routine, ...prev.routines],
       }
     })
-    if (state.cloudUserId) {
-      void pushRoutineToCloud(state.cloudUserId, routine).catch(() => {})
+    if (authUser) {
+      void pushRoutineToCloud(authUser.id, routine).catch(() => {})
     }
   }
 
@@ -183,8 +216,8 @@ export default function App() {
       ...prev,
       routines: prev.routines.filter((r) => r.id !== routineId),
     }))
-    if (state.cloudUserId) {
-      void deleteRoutineFromCloud(state.cloudUserId, routineId).catch(() => {})
+    if (authUser) {
+      void deleteRoutineFromCloud(authUser.id, routineId).catch(() => {})
     }
   }
 
@@ -198,8 +231,8 @@ export default function App() {
           : [goal, ...prev.goals],
       }
     })
-    if (state.cloudUserId) {
-      void pushGoalToCloud(state.cloudUserId, goal).catch(() => {})
+    if (authUser) {
+      void pushGoalToCloud(authUser.id, goal).catch(() => {})
     }
   }
 
@@ -208,18 +241,20 @@ export default function App() {
       ...prev,
       goals: prev.goals.filter((g) => g.id !== goalId),
     }))
-    if (state.cloudUserId) {
-      void deleteGoalFromCloud(state.cloudUserId, goalId).catch(() => {})
+    if (authUser) {
+      void deleteGoalFromCloud(authUser.id, goalId).catch(() => {})
     }
   }
 
   const handleUpdateSession = (updated: CompletedSession) => {
     setState((prev) => ({
       ...prev,
-      sessions: prev.sessions.map((s) => (s.id === updated.id ? updated : s)),
+      sessions: sortSessionsNewestFirst(
+        prev.sessions.map((s) => (s.id === updated.id ? updated : s)),
+      ),
     }))
-    if (state.cloudUserId) {
-      void pushSessionToCloud(state.cloudUserId, updated).catch(() => {})
+    if (authUser) {
+      void pushSessionToCloud(authUser.id, updated).catch(() => {})
     }
   }
 
@@ -228,19 +263,39 @@ export default function App() {
       ...prev,
       sessions: prev.sessions.filter((s) => s.id !== sessionId),
     }))
-    if (state.cloudUserId) {
-      void deleteSessionFromCloud(state.cloudUserId, sessionId).catch(() => {})
+    if (authUser) {
+      void deleteSessionFromCloud(authUser.id, sessionId).catch(() => {})
     }
   }
 
   const handleImportSessions = (imported: CompletedSession[]) => {
     setState((prev) => ({
       ...prev,
-      sessions: mergeById(imported, prev.sessions),
+      sessions: sortSessionsNewestFirst(mergeById(imported, prev.sessions)),
     }))
-    if (state.cloudUserId && imported.length > 0) {
-      void pushSessionsBatchToCloud(state.cloudUserId, imported).catch(() => {})
+    if (authUser && imported.length > 0) {
+      void pushSessionsBatchToCloud(authUser.id, imported).catch(() => {})
     }
+  }
+
+  if (!authReady) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="light" />
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={colors.primary} />
+        </View>
+      </SafeAreaView>
+    )
+  }
+
+  if (!authUser) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="light" />
+        <AuthScreen />
+      </SafeAreaView>
+    )
   }
 
   const isTrainingFullScreen = state.selectedTab === 'workout' && state.activeWorkout !== null
@@ -292,8 +347,8 @@ export default function App() {
               routines={state.routines}
               sessions={state.sessions}
               hasActiveWorkout={state.activeWorkout !== null}
-              userEmail={state.userEmail}
-              onOpenSync={() => setSyncModalOpen(true)}
+              userEmail={authUser.email}
+              onOpenSync={() => setAccountModalOpen(true)}
               onStartRoutine={handleStartRoutine}
               onSaveRoutine={handleSaveRoutine}
               onDeleteRoutine={handleDeleteRoutine}
@@ -357,14 +412,41 @@ export default function App() {
         onClose={() => setPreviewExercise(null)}
       />
 
-      <EmailSyncModal
-        visible={syncModalOpen}
-        currentEmail={state.userEmail}
-        isSyncing={isSyncing}
-        syncStatus={syncStatus}
-        onClose={() => setSyncModalOpen(false)}
-        onConnectEmail={handleConnectEmail}
-      />
+      {/* Signed-in Account Modal */}
+      <Modal
+        visible={accountModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAccountModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <Pressable style={styles.modalDismiss} onPress={() => setAccountModalOpen(false)} />
+          <View style={styles.accountCard}>
+            <Text style={styles.accountEyebrow}>SIGNED IN WITH GOOGLE</Text>
+            <Text style={styles.accountEmail}>{authUser.email}</Text>
+            <Text style={styles.accountMeta}>
+              Splits, goals, and workout history sync automatically to Supabase.
+            </Text>
+            <Pressable
+              onPress={() => {
+                setAccountModalOpen(false)
+                void signOutUser()
+              }}
+              style={styles.signOutBtn}
+              accessibilityRole="button"
+            >
+              <Text style={styles.signOutText}>Sign Out</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setAccountModalOpen(false)}
+              style={styles.cancelBtn}
+              accessibilityRole="button"
+            >
+              <Text style={styles.cancelText}>Close</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   )
 }
@@ -373,6 +455,11 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  loadingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   shell: {
     flex: 1,
@@ -455,4 +542,50 @@ const styles = StyleSheet.create({
     color: colors.primaryText,
     fontWeight: '800',
   },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalDismiss: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  accountCard: {
+    width: '100%',
+    maxWidth: 380,
+    borderRadius: radii.xl,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 20,
+    gap: 10,
+  },
+  accountEyebrow: {
+    color: colors.success,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  accountEmail: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  accountMeta: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  signOutBtn: {
+    marginTop: 6,
+    paddingVertical: 12,
+    borderRadius: radii.md,
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    alignItems: 'center',
+  },
+  signOutText: { color: colors.danger, fontSize: 13, fontWeight: '800' },
+  cancelBtn: { paddingVertical: 8, alignItems: 'center' },
+  cancelText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
 })

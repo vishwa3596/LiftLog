@@ -1,29 +1,56 @@
+import { Platform } from 'react-native'
 import { CompletedSession, Goal, Routine } from '../domain/types'
 import { supabase } from './supabaseClient'
 
-export type CloudUser = {
+export type AuthUserProfile = {
   id: string
   email: string
+  displayName?: string
 }
 
-export const ensureCloudUser = async (rawEmail: string): Promise<CloudUser> => {
+export const signInWithGoogle = async () => {
   if (!supabase) throw new Error('Supabase is not configured.')
-  const email = rawEmail.trim().toLowerCase()
-  if (!email || !email.includes('@')) {
-    throw new Error('Please enter a valid email address.')
+  const redirectTo =
+    Platform.OS === 'web' && typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : undefined
+
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      queryParams: {
+        prompt: 'select_account',
+      },
+    },
+  })
+
+  if (error) {
+    throw new Error(error.message)
   }
+}
 
-  const { data, error } = await supabase
-    .from('users')
-    .upsert({ email }, { onConflict: 'email' })
-    .select('id, email')
-    .single()
+export const signOutUser = async () => {
+  if (!supabase) return
+  const { error } = await supabase.auth.signOut()
+  if (error) throw new Error(error.message)
+}
 
-  if (error || !data) {
-    throw new Error(error?.message || 'Could not save user email in Supabase.')
-  }
-
-  return { id: data.id as string, email: data.email as string }
+export const ensureAuthenticatedUserRow = async (
+  authUser: AuthUserProfile,
+): Promise<AuthUserProfile> => {
+  if (!supabase) throw new Error('Supabase is not configured.')
+  const email = authUser.email.trim().toLowerCase()
+  const { error } = await supabase.from('users').upsert(
+    {
+      id: authUser.id,
+      email,
+      display_name: authUser.displayName ?? null,
+    },
+    { onConflict: 'id' },
+  )
+  if (error) throw new Error(error.message)
+  return { id: authUser.id, email, displayName: authUser.displayName }
 }
 
 export const pullCloudData = async (
@@ -172,7 +199,6 @@ export const pushSessionsBatchToCloud = async (userId: string, sessions: Complet
     exercises: session.exercises,
   }))
 
-  // Chunk into batches of 50 to keep payloads crisp
   for (let i = 0; i < rows.length; i += 50) {
     const chunk = rows.slice(i, i + 50)
     const { error } = await supabase
@@ -190,15 +216,4 @@ export const deleteSessionFromCloud = async (userId: string, sessionId: string) 
     .eq('user_id', userId)
     .eq('client_id', sessionId)
   if (error) throw new Error(error.message)
-}
-
-export const pushAllToCloud = async (
-  userId: string,
-  payload: { routines: Routine[]; goals: Goal[]; sessions: CompletedSession[] },
-) => {
-  await Promise.all([
-    ...payload.routines.map((r) => pushRoutineToCloud(userId, r)),
-    ...payload.goals.map((g) => pushGoalToCloud(userId, g)),
-    pushSessionsBatchToCloud(userId, payload.sessions),
-  ])
 }
